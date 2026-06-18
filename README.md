@@ -245,12 +245,17 @@ social-graph reset            Delete all cached data and start fresh
 ```bash
 # Store keys in the system keychain (macOS Keychain / Windows Credential Manager)
 social-graph auth --github ghp_xxxx
+social-graph auth --bitbucket-username jdoe --bitbucket-app-password xxxx
 social-graph auth --anthropic sk-ant-xxxx
 
 # Or use environment variables
-export GITHUB_TOKEN=ghp_xxxx            # also falls back to `gh auth token`
-export ANTHROPIC_API_KEY=sk-ant-xxxx    # optional, for AI team labels
+export GITHUB_TOKEN=ghp_xxxx                  # also falls back to `gh auth token`
+export BITBUCKET_USERNAME=jdoe                # Bitbucket Cloud app password auth
+export BITBUCKET_APP_PASSWORD=xxxx
+export ANTHROPIC_API_KEY=sk-ant-xxxx          # optional, for AI team labels
 ```
+
+Bitbucket credentials can be stored today via `social-graph auth` / the env vars above; fetching PRs from Bitbucket repos is not wired up yet (see the GitHub `build`/`run` requirements above).
 
 ## Data Storage
 

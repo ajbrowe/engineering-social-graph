@@ -199,6 +199,22 @@ def _resolve_anthropic_key() -> str:
     return secrets_get("ANTHROPIC_API_KEY")
 
 
+def _resolve_bitbucket_username() -> str:
+    """Resolve Bitbucket username: env var → system keychain."""
+    username = os.environ.get("BITBUCKET_USERNAME", "")
+    if username:
+        return username
+    return secrets_get("BITBUCKET_USERNAME")
+
+
+def _resolve_bitbucket_app_password() -> str:
+    """Resolve Bitbucket app password: env var → system keychain."""
+    app_password = os.environ.get("BITBUCKET_APP_PASSWORD", "")
+    if app_password:
+        return app_password
+    return secrets_get("BITBUCKET_APP_PASSWORD")
+
+
 # ---------------------------------------------------------------------------
 # Config dataclass
 # ---------------------------------------------------------------------------
@@ -206,6 +222,8 @@ def _resolve_anthropic_key() -> str:
 @dataclass
 class Config:
     github_token: str = field(default_factory=_resolve_github_token)
+    bitbucket_username: str = field(default_factory=_resolve_bitbucket_username)
+    bitbucket_app_password: str = field(default_factory=_resolve_bitbucket_app_password)
     anthropic_api_key: str = ""
     cache_dir: Path = DEFAULT_CACHE_DIR
     min_pr_rate: float = DEFAULT_MIN_PR_RATE

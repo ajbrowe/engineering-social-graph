@@ -33,23 +33,37 @@ def cli(ctx: click.Context) -> None:
 
 @cli.command()
 @click.option("--github", "github_token", default=None, help="GitHub personal access token.")
+@click.option("--bitbucket-username", "bitbucket_username", default=None, help="Bitbucket username.")
+@click.option("--bitbucket-app-password", "bitbucket_app_password", default=None, help="Bitbucket app password.")
 @click.option("--anthropic", "anthropic_key", default=None, help="Anthropic API key.")
-def auth(github_token: str | None, anthropic_key: str | None) -> None:
+def auth(
+    github_token: str | None,
+    bitbucket_username: str | None,
+    bitbucket_app_password: str | None,
+    anthropic_key: str | None,
+) -> None:
     """Store API keys in the system keychain.
 
     \b
     Examples:
         social-graph auth --github ghp_xxxx
+        social-graph auth --bitbucket-username jdoe --bitbucket-app-password xxxx
         social-graph auth --anthropic sk-ant-xxxx
         social-graph auth  (prompts interactively)
     """
-    if github_token is None and anthropic_key is None:
+    if github_token is None and bitbucket_username is None and bitbucket_app_password is None and anthropic_key is None:
         github_token = click.prompt("GitHub token (enter to skip)", default="", show_default=False, hide_input=True)
+        bitbucket_username = click.prompt("Bitbucket username (enter to skip)", default="", show_default=False)
+        bitbucket_app_password = click.prompt(
+            "Bitbucket app password (enter to skip)", default="", show_default=False, hide_input=True
+        )
         anthropic_key = click.prompt("Anthropic API key (enter to skip)", default="", show_default=False, hide_input=True)
         github_token = github_token.strip() or None
+        bitbucket_username = bitbucket_username.strip() or None
+        bitbucket_app_password = bitbucket_app_password.strip() or None
         anthropic_key = anthropic_key.strip() or None
 
-    if github_token is None and anthropic_key is None:
+    if not any((github_token, bitbucket_username, bitbucket_app_password, anthropic_key)):
         console.print("[yellow]No keys provided.[/yellow]")
         return
 
@@ -60,6 +74,20 @@ def auth(github_token: str | None, anthropic_key: str | None) -> None:
         else:
             console.print("[red]Failed to store GitHub token.[/red] Set GITHUB_TOKEN env var instead.")
 
+    if bitbucket_username:
+        if secrets_set("BITBUCKET_USERNAME", bitbucket_username.strip()):
+            stored.append("Bitbucket username")
+        else:
+            console.print("[red]Failed to store Bitbucket username.[/red] Set BITBUCKET_USERNAME env var instead.")
+
+    if bitbucket_app_password:
+        if secrets_set("BITBUCKET_APP_PASSWORD", bitbucket_app_password.strip()):
+            stored.append("Bitbucket app password")
+        else:
+            console.print(
+                "[red]Failed to store Bitbucket app password.[/red] Set BITBUCKET_APP_PASSWORD env var instead."
+            )
+
     if anthropic_key:
         if secrets_set("ANTHROPIC_API_KEY", anthropic_key.strip()):
             stored.append("Anthropic API key")
@@ -69,7 +97,7 @@ def auth(github_token: str | None, anthropic_key: str | None) -> None:
     if stored:
         console.print(f"[green]Stored: {', '.join(stored)}[/green]")
 
-    if not stored and (github_token or anthropic_key):
+    if not stored and (github_token or bitbucket_username or bitbucket_app_password or anthropic_key):
         if sys.platform not in ("darwin", "win32"):
             console.print("[yellow]Hint:[/yellow] On Linux, install the `keyring` package or use environment variables.")
         raise SystemExit(1)
@@ -85,8 +113,11 @@ def status(ctx: click.Context) -> None:
     """Show current configuration and build status."""
     config: Config = ctx.obj["config"]
 
+    bitbucket_configured = bool(config.bitbucket_username and config.bitbucket_app_password)
+
     console.print("[bold]Credentials[/bold]")
     console.print(f"  GitHub token:    {'[green]configured[/green]' if config.github_token else '[red]not set[/red]'}")
+    console.print(f"  Bitbucket auth:  {'[green]configured[/green]' if bitbucket_configured else '[dim]not set (optional)[/dim]'}")
     console.print(f"  Anthropic key:   {'[green]configured[/green]' if config.anthropic_api_key else '[dim]not set (optional)[/dim]'}")
     console.print()
 
