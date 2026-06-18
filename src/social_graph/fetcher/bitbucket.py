@@ -13,7 +13,7 @@ import requests as http_requests
 from rich.console import Console
 
 from social_graph.fetcher.base import VCSFetcher
-from social_graph.models import PullRequest, PullRequestState, User
+from social_graph.models import Interaction, InteractionType, PullRequest, PullRequestState, User
 
 console = Console()
 
@@ -106,6 +106,7 @@ class BitbucketFetcher(VCSFetcher):
                     break
 
                 pr.additions, pr.deletions = self._fetch_diffstat(workspace, repo_slug, pr.number)
+                pr.interactions = self._fetch_comments(workspace, repo_slug, pr.number)
                 all_prs.append(pr)
 
             _log(f"  Got {len(values)} PRs this page [{len(all_prs)} total]")
@@ -143,6 +144,40 @@ class BitbucketFetcher(VCSFetcher):
             url = data.get("next")
 
         return additions, deletions
+
+    def _fetch_comments(self, workspace: str, repo_slug: str, pr_id: int) -> list[Interaction]:
+        """Fetch PR comments, splitting inline code comments from general discussion comments.
+
+        Bitbucket returns both kinds from the same paginated endpoint; a comment
+        is an inline review comment if it has an `inline` field, otherwise it's
+        a general issue-style comment.
+        """
+        url = f"{self._base_url}/repositories/{workspace}/{repo_slug}/pullrequests/{pr_id}/comments"
+        interactions: list[Interaction] = []
+
+        while url:
+            resp = self._session.get(url)
+            if resp.status_code != 200:
+                _log(f"[red]HTTP {resp.status_code}[/red] fetching comments for PR #{pr_id}: {resp.text[:200]}")
+                break
+
+            data = resp.json()
+            for entry in data.get("values", []):
+                if entry.get("deleted"):
+                    continue
+                user = _parse_author(entry.get("user"))
+                if not user:
+                    continue
+                comment_type = InteractionType.REVIEW_COMMENT if entry.get("inline") else InteractionType.ISSUE_COMMENT
+                interactions.append(Interaction(
+                    user=user,
+                    type=comment_type,
+                    created_at=_parse_dt(entry.get("created_on")) or datetime.now(timezone.utc),
+                ))
+
+            url = data.get("next")
+
+        return interactions
 
     def _parse_pr(self, value: dict, repo_full_name: str) -> PullRequest | None:
         author = _parse_author(value.get("author"))

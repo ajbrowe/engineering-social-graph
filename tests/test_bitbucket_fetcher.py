@@ -5,7 +5,7 @@ from unittest.mock import MagicMock, patch
 
 from social_graph.fetcher.base import VCSFetcher
 from social_graph.fetcher.bitbucket import BitbucketFetcher
-from social_graph.models import PullRequestState
+from social_graph.models import InteractionType, PullRequestState
 
 PR_LIST_URL = "https://api.bitbucket.org/2.0/repositories/acme/widgets/pullrequests"
 
@@ -44,15 +44,42 @@ def _diffstat_url(pr_id: int) -> str:
     return f"{PR_LIST_URL}/{pr_id}/diffstat"
 
 
+def _comments_url(pr_id: int) -> str:
+    return f"{PR_LIST_URL}/{pr_id}/comments"
+
+
+def _comments_page(entries: list[dict], next_url: str | None = None) -> dict:
+    return {"values": entries, "next": next_url}
+
+
+def _comment_value(login: str, created_on: str, inline: dict | None = None, deleted: bool = False) -> dict:
+    value = {
+        "created_on": created_on,
+        "deleted": deleted,
+        "user": {
+            "account_id": f"acct-{login}",
+            "nickname": login,
+            "display_name": login.capitalize(),
+        },
+    }
+    if inline is not None:
+        value["inline"] = inline
+    return value
+
+
 def _router(routes: dict[str, MagicMock | list[MagicMock]]):
     """Build a `Session.get(url, ...)` side_effect that dispatches by URL.
 
     `routes` values can be a single response (returned every time) or a list
-    of responses consumed in order (for paginated endpoints).
+    of responses consumed in order (for paginated endpoints). Any diffstat or
+    comments URL not given an explicit route defaults to an empty page, so
+    tests that aren't exercising those endpoints don't need to stub them.
     """
     calls: dict[str, int] = {}
 
     def _get(url, **kwargs):
+        if url not in routes and ("/diffstat" in url or "/comments" in url):
+            return _response(_diffstat_page([]))
         route = routes[url]
         if isinstance(route, list):
             idx = calls.get(url, 0)
@@ -166,6 +193,53 @@ def test_fetch_repo_prs_declined_state_maps_to_closed():
 
     assert prs[0].state == PullRequestState.CLOSED
     assert prs[0].merged_at is None
+
+
+def test_fetch_repo_prs_splits_inline_and_issue_comments():
+    fetcher = BitbucketFetcher(username="u", app_password="p")
+    routes = {
+        PR_LIST_URL: _response(_pr_list_page([_pr_value(1, "2026-06-01T00:00:00.000000+00:00")])),
+        _comments_url(1): _response(
+            _comments_page([
+                _comment_value("bob", "2026-06-01T01:00:00.000000+00:00", inline={"path": "a.py"}),
+                _comment_value("carol", "2026-06-01T02:00:00.000000+00:00"),
+            ])
+        ),
+    }
+
+    with patch.object(fetcher._session, "get", side_effect=_router(routes)):
+        prs = fetcher.fetch_repo_prs("acme/widgets")
+
+    interactions = prs[0].interactions
+    assert len(interactions) == 2
+    by_login = {i.user.login: i.type for i in interactions}
+    assert by_login["bob"] == InteractionType.REVIEW_COMMENT
+    assert by_login["carol"] == InteractionType.ISSUE_COMMENT
+
+
+def test_fetch_comments_skips_deleted_and_follows_pagination():
+    fetcher = BitbucketFetcher(username="u", app_password="p")
+    next_comments_url = _comments_url(1) + "?page=2"
+    routes = {
+        _comments_url(1): _response(
+            _comments_page(
+                [
+                    _comment_value("bob", "2026-06-01T01:00:00.000000+00:00"),
+                    _comment_value("dave", "2026-06-01T01:30:00.000000+00:00", deleted=True),
+                ],
+                next_url=next_comments_url,
+            )
+        ),
+        next_comments_url: _response(
+            _comments_page([_comment_value("carol", "2026-06-01T02:00:00.000000+00:00")])
+        ),
+    }
+
+    with patch.object(fetcher._session, "get", side_effect=_router(routes)):
+        interactions = fetcher._fetch_comments("acme", "widgets", 1)
+
+    assert [i.user.login for i in interactions] == ["bob", "carol"]
+    assert all(i.type == InteractionType.ISSUE_COMMENT for i in interactions)
 
 
 def test_fetch_diffstat_sums_multiple_files_and_pages():
