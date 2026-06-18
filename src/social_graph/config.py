@@ -21,11 +21,20 @@ DEFAULT_MIN_PR_RATE = 7.0
 # Git remote parsing
 # ---------------------------------------------------------------------------
 
-def resolve_github_remote(repo_path: str) -> tuple[str, str]:
-    """Infer GitHub org and repo name from a local git clone's remote.
+# Maps provider name to a regex matching its SSH/HTTPS remote URL forms,
+# capturing (org_or_workspace, repo).
+_REMOTE_PATTERNS = {
+    "github": r"(?:https?://(?:[^@]+@)?github\.com/|git@github\.com:)([^/]+)/([^/]+?)(?:\.git)?$",
+    "bitbucket": r"(?:https?://(?:[^@]+@)?bitbucket\.org/|git@bitbucket\.org:)([^/]+)/([^/]+?)(?:\.git)?$",
+}
 
-    Parses the 'origin' remote URL (HTTPS or SSH) and returns (org, repo).
-    Raises ValueError if the remote can't be parsed.
+
+def resolve_vcs_remote(repo_path: str) -> tuple[str, str, str]:
+    """Infer the VCS provider, org/workspace, and repo name from a local git clone's remote.
+
+    Parses the 'origin' remote URL (HTTPS or SSH) and returns (provider, org, repo),
+    where provider is one of "github" or "bitbucket". Raises ValueError if the
+    remote can't be parsed or doesn't match a known provider.
     """
     import re
 
@@ -42,11 +51,11 @@ def resolve_github_remote(repo_path: str) -> tuple[str, str]:
         raise ValueError("git is not installed or not on PATH")
 
     url = result.stdout.strip()
-    # Match SSH (git@github.com:org/repo.git) or HTTPS (https://[user@]github.com/org/repo.git)
-    m = re.match(r"(?:https?://(?:[^@]+@)?github\.com/|git@github\.com:)([^/]+)/([^/]+?)(?:\.git)?$", url)
-    if not m:
-        raise ValueError(f"Could not parse GitHub org/repo from remote URL: {url}")
-    return m.group(1), m.group(2)
+    for provider, pattern in _REMOTE_PATTERNS.items():
+        m = re.match(pattern, url)
+        if m:
+            return provider, m.group(1), m.group(2)
+    raise ValueError(f"Could not parse a GitHub or Bitbucket org/repo from remote URL: {url}")
 
 
 # ---------------------------------------------------------------------------

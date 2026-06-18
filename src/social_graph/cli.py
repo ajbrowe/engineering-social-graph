@@ -8,7 +8,7 @@ from pathlib import Path
 import click
 from rich.console import Console
 
-from social_graph.config import DEFAULT_MIN_PR_RATE, Config, resolve_github_remote, secrets_set
+from social_graph.config import DEFAULT_MIN_PR_RATE, Config, resolve_vcs_remote, secrets_set
 
 console = Console()
 
@@ -811,14 +811,14 @@ def _resolve_org_repo(repo_path: str, org: str | None, repo: tuple[str, ...]) ->
     if org and repo:
         return org, list(repo)
     try:
-        remote_org, remote_repo = resolve_github_remote(repo_path)
+        provider, remote_org, remote_repo = resolve_vcs_remote(repo_path)
     except ValueError as e:
         console.print(f"[red]Error:[/red] {e}")
-        console.print("Specify --org and --repo explicitly, or run from inside a GitHub clone.")
+        console.print("Specify --org and --repo explicitly, or run from inside a GitHub or Bitbucket clone.")
         raise SystemExit(1)
     resolved_org = org or remote_org
     resolved_repos = list(repo) if repo else [remote_repo]
-    console.print(f"Detected GitHub repo: [cyan]{resolved_org}/{'/'.join(resolved_repos)}[/cyan]")
+    console.print(f"Detected {provider.capitalize()} repo: [cyan]{resolved_org}/{'/'.join(resolved_repos)}[/cyan]")
     return resolved_org, resolved_repos
 
 
