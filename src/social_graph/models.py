@@ -34,6 +34,8 @@ class User:
         "dependabot", "dependabot[bot]", "renovate", "renovate[bot]",
         "github-actions", "github-actions[bot]", "codecov", "codecov[bot]",
         "snyk-bot", "greenkeeper[bot]", "depfu[bot]", "cancelself",
+        # Bitbucket service accounts
+        "bitbucket-pipelines", "pipelines", "renovate-bot",
     })
 
     def __hash__(self) -> int:
