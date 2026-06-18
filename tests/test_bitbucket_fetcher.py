@@ -1,4 +1,4 @@
-"""Tests for BitbucketFetcher PR listing and pagination."""
+"""Tests for BitbucketFetcher PR listing, pagination, and diffstat."""
 
 from datetime import datetime, timezone
 from unittest.mock import MagicMock, patch
@@ -6,6 +6,8 @@ from unittest.mock import MagicMock, patch
 from social_graph.fetcher.base import VCSFetcher
 from social_graph.fetcher.bitbucket import BitbucketFetcher
 from social_graph.models import PullRequestState
+
+PR_LIST_URL = "https://api.bitbucket.org/2.0/repositories/acme/widgets/pullrequests"
 
 
 def _pr_value(pr_id: int, updated_on: str, state: str = "MERGED", login: str = "alice") -> dict:
@@ -23,11 +25,42 @@ def _pr_value(pr_id: int, updated_on: str, state: str = "MERGED", login: str = "
     }
 
 
-def _response(values: list[dict], next_url: str | None = None, size: int | None = None) -> MagicMock:
+def _response(json_body: dict) -> MagicMock:
     resp = MagicMock()
     resp.status_code = 200
-    resp.json.return_value = {"values": values, "next": next_url, "size": size if size is not None else len(values)}
+    resp.json.return_value = json_body
     return resp
+
+
+def _pr_list_page(values: list[dict], next_url: str | None = None, size: int | None = None) -> dict:
+    return {"values": values, "next": next_url, "size": size if size is not None else len(values)}
+
+
+def _diffstat_page(entries: list[dict], next_url: str | None = None) -> dict:
+    return {"values": entries, "next": next_url}
+
+
+def _diffstat_url(pr_id: int) -> str:
+    return f"{PR_LIST_URL}/{pr_id}/diffstat"
+
+
+def _router(routes: dict[str, MagicMock | list[MagicMock]]):
+    """Build a `Session.get(url, ...)` side_effect that dispatches by URL.
+
+    `routes` values can be a single response (returned every time) or a list
+    of responses consumed in order (for paginated endpoints).
+    """
+    calls: dict[str, int] = {}
+
+    def _get(url, **kwargs):
+        route = routes[url]
+        if isinstance(route, list):
+            idx = calls.get(url, 0)
+            calls[url] = idx + 1
+            return route[idx]
+        return route
+
+    return _get
 
 
 def test_bitbucket_fetcher_is_a_vcs_fetcher():
@@ -35,14 +68,16 @@ def test_bitbucket_fetcher_is_a_vcs_fetcher():
     assert isinstance(BitbucketFetcher(username="u", app_password="p"), VCSFetcher)
 
 
-def test_fetch_repo_prs_parses_single_page():
+def test_fetch_repo_prs_parses_single_page_with_diffstat():
     fetcher = BitbucketFetcher(username="u", app_password="p")
-    page = _response([_pr_value(1, "2026-06-01T00:00:00.000000+00:00")])
+    routes = {
+        PR_LIST_URL: _response(_pr_list_page([_pr_value(1, "2026-06-01T00:00:00.000000+00:00")])),
+        _diffstat_url(1): _response(_diffstat_page([{"lines_added": 10, "lines_removed": 3}])),
+    }
 
-    with patch.object(fetcher._session, "get", return_value=page) as mock_get:
+    with patch.object(fetcher._session, "get", side_effect=_router(routes)):
         prs = fetcher.fetch_repo_prs("acme/widgets")
 
-    assert mock_get.call_count == 1
     assert len(prs) == 1
     pr = prs[0]
     assert pr.number == 1
@@ -52,37 +87,47 @@ def test_fetch_repo_prs_parses_single_page():
     assert pr.state == PullRequestState.MERGED
     assert pr.merged_at == pr.updated_at
     assert pr.interactions == []
-    assert pr.additions == 0 and pr.deletions == 0
+    assert pr.additions == 10
+    assert pr.deletions == 3
 
 
 def test_fetch_repo_prs_follows_next_link():
     fetcher = BitbucketFetcher(username="u", app_password="p")
-    page1 = _response(
-        [_pr_value(2, "2026-06-02T00:00:00.000000+00:00")],
-        next_url="https://api.bitbucket.org/2.0/repositories/acme/widgets/pullrequests?page=2",
-    )
-    page2 = _response([_pr_value(1, "2026-06-01T00:00:00.000000+00:00")])
+    next_page_url = PR_LIST_URL + "?page=2"
+    routes = {
+        PR_LIST_URL: _response(
+            _pr_list_page([_pr_value(2, "2026-06-02T00:00:00.000000+00:00")], next_url=next_page_url)
+        ),
+        next_page_url: _response(_pr_list_page([_pr_value(1, "2026-06-01T00:00:00.000000+00:00")])),
+        _diffstat_url(2): _response(_diffstat_page([])),
+        _diffstat_url(1): _response(_diffstat_page([])),
+    }
 
-    with patch.object(fetcher._session, "get", side_effect=[page1, page2]) as mock_get:
+    with patch.object(fetcher._session, "get", side_effect=_router(routes)) as mock_get:
         prs = fetcher.fetch_repo_prs("acme/widgets")
 
-    assert mock_get.call_count == 2
     assert [pr.number for pr in prs] == [2, 1]
-    # second call hits the `next` URL directly, with no extra params
-    assert mock_get.call_args_list[1].kwargs["params"] is None
+    # the call to the `next` URL carries no extra params (it already has the query string)
+    next_page_calls = [c for c in mock_get.call_args_list if c.args[0] == next_page_url]
+    assert next_page_calls[0].kwargs["params"] is None
 
 
 def test_fetch_repo_prs_stops_at_since_cutoff():
     fetcher = BitbucketFetcher(username="u", app_password="p")
-    page = _response(
-        [
-            _pr_value(3, "2026-06-03T00:00:00.000000+00:00"),
-            _pr_value(2, "2026-06-01T00:00:00.000000+00:00"),
-        ]
-    )
+    routes = {
+        PR_LIST_URL: _response(
+            _pr_list_page(
+                [
+                    _pr_value(3, "2026-06-03T00:00:00.000000+00:00"),
+                    _pr_value(2, "2026-06-01T00:00:00.000000+00:00"),
+                ]
+            )
+        ),
+        _diffstat_url(3): _response(_diffstat_page([])),
+    }
     since = datetime(2026, 6, 2, tzinfo=timezone.utc)
 
-    with patch.object(fetcher._session, "get", return_value=page):
+    with patch.object(fetcher._session, "get", side_effect=_router(routes)):
         prs = fetcher.fetch_repo_prs("acme/widgets", since=since)
 
     assert [pr.number for pr in prs] == [3]
@@ -90,14 +135,20 @@ def test_fetch_repo_prs_stops_at_since_cutoff():
 
 def test_fetch_repo_prs_respects_limit():
     fetcher = BitbucketFetcher(username="u", app_password="p")
-    page = _response(
-        [
-            _pr_value(3, "2026-06-03T00:00:00.000000+00:00"),
-            _pr_value(2, "2026-06-02T00:00:00.000000+00:00"),
-        ]
-    )
+    routes = {
+        PR_LIST_URL: _response(
+            _pr_list_page(
+                [
+                    _pr_value(3, "2026-06-03T00:00:00.000000+00:00"),
+                    _pr_value(2, "2026-06-02T00:00:00.000000+00:00"),
+                ]
+            )
+        ),
+        _diffstat_url(3): _response(_diffstat_page([])),
+        _diffstat_url(2): _response(_diffstat_page([])),
+    }
 
-    with patch.object(fetcher._session, "get", return_value=page):
+    with patch.object(fetcher._session, "get", side_effect=_router(routes)):
         prs = fetcher.fetch_repo_prs("acme/widgets", limit=1)
 
     assert [pr.number for pr in prs] == [3]
@@ -105,10 +156,30 @@ def test_fetch_repo_prs_respects_limit():
 
 def test_fetch_repo_prs_declined_state_maps_to_closed():
     fetcher = BitbucketFetcher(username="u", app_password="p")
-    page = _response([_pr_value(1, "2026-06-01T00:00:00.000000+00:00", state="DECLINED")])
+    routes = {
+        PR_LIST_URL: _response(_pr_list_page([_pr_value(1, "2026-06-01T00:00:00.000000+00:00", state="DECLINED")])),
+        _diffstat_url(1): _response(_diffstat_page([])),
+    }
 
-    with patch.object(fetcher._session, "get", return_value=page):
+    with patch.object(fetcher._session, "get", side_effect=_router(routes)):
         prs = fetcher.fetch_repo_prs("acme/widgets")
 
     assert prs[0].state == PullRequestState.CLOSED
     assert prs[0].merged_at is None
+
+
+def test_fetch_diffstat_sums_multiple_files_and_pages():
+    fetcher = BitbucketFetcher(username="u", app_password="p")
+    next_diffstat_url = _diffstat_url(1) + "?page=2"
+    routes = {
+        _diffstat_url(1): _response(
+            _diffstat_page([{"lines_added": 5, "lines_removed": 1}], next_url=next_diffstat_url)
+        ),
+        next_diffstat_url: _response(_diffstat_page([{"lines_added": 2, "lines_removed": 7}])),
+    }
+
+    with patch.object(fetcher._session, "get", side_effect=_router(routes)):
+        additions, deletions = fetcher._fetch_diffstat("acme", "widgets", 1)
+
+    assert additions == 7
+    assert deletions == 8

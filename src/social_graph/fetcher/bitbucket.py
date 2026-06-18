@@ -105,6 +105,7 @@ class BitbucketFetcher(VCSFetcher):
                     stopped_early = True
                     break
 
+                pr.additions, pr.deletions = self._fetch_diffstat(workspace, repo_slug, pr.number)
                 all_prs.append(pr)
 
             _log(f"  Got {len(values)} PRs this page [{len(all_prs)} total]")
@@ -121,6 +122,27 @@ class BitbucketFetcher(VCSFetcher):
 
         _log(f"Done. Fetched [green]{len(all_prs)}[/green] PRs.")
         return all_prs
+
+    def _fetch_diffstat(self, workspace: str, repo_slug: str, pr_id: int) -> tuple[int, int]:
+        """Sum added/removed lines across all changed files (diffstat is paginated per-file)."""
+        url = f"{self._base_url}/repositories/{workspace}/{repo_slug}/pullrequests/{pr_id}/diffstat"
+        additions = 0
+        deletions = 0
+
+        while url:
+            resp = self._session.get(url)
+            if resp.status_code != 200:
+                _log(f"[red]HTTP {resp.status_code}[/red] fetching diffstat for PR #{pr_id}: {resp.text[:200]}")
+                break
+
+            data = resp.json()
+            for entry in data.get("values", []):
+                additions += entry.get("lines_added", 0) or 0
+                deletions += entry.get("lines_removed", 0) or 0
+
+            url = data.get("next")
+
+        return additions, deletions
 
     def _parse_pr(self, value: dict, repo_full_name: str) -> PullRequest | None:
         author = _parse_author(value.get("author"))
