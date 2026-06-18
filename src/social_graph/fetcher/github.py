@@ -12,6 +12,7 @@ from datetime import datetime, timezone
 import requests as http_requests
 from rich.console import Console
 
+from social_graph.fetcher.base import VCSFetcher
 from social_graph.models import (
     Interaction,
     InteractionType,
@@ -140,7 +141,7 @@ def _parse_author(author: dict | None) -> User | None:
     )
 
 
-class GitHubFetcher:
+class GitHubFetcher(VCSFetcher):
     """Fetches PR data using GitHub's GraphQL API for maximum speed."""
 
     def __init__(self, token: str) -> None:
