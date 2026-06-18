@@ -67,18 +67,39 @@ def _comment_value(login: str, created_on: str, inline: dict | None = None, dele
     return value
 
 
+def _activity_url(pr_id: int) -> str:
+    return f"{PR_LIST_URL}/{pr_id}/activity"
+
+
+def _activity_page(entries: list[dict], next_url: str | None = None) -> dict:
+    return {"values": entries, "next": next_url}
+
+
+def _approval_value(login: str, date: str) -> dict:
+    return {"approval": {"date": date, "user": {
+        "account_id": f"acct-{login}", "nickname": login, "display_name": login.capitalize(),
+    }}}
+
+
+def _changes_requested_value(login: str, date: str) -> dict:
+    return {"changes_requested": {"date": date, "user": {
+        "account_id": f"acct-{login}", "nickname": login, "display_name": login.capitalize(),
+    }}}
+
+
 def _router(routes: dict[str, MagicMock | list[MagicMock]]):
     """Build a `Session.get(url, ...)` side_effect that dispatches by URL.
 
     `routes` values can be a single response (returned every time) or a list
-    of responses consumed in order (for paginated endpoints). Any diffstat or
-    comments URL not given an explicit route defaults to an empty page, so
-    tests that aren't exercising those endpoints don't need to stub them.
+    of responses consumed in order (for paginated endpoints). Any diffstat,
+    comments, or activity URL not given an explicit route defaults to an
+    empty page, so tests that aren't exercising those endpoints don't need
+    to stub them.
     """
     calls: dict[str, int] = {}
 
     def _get(url, **kwargs):
-        if url not in routes and ("/diffstat" in url or "/comments" in url):
+        if url not in routes and ("/diffstat" in url or "/comments" in url or "/activity" in url):
             return _response(_diffstat_page([]))
         route = routes[url]
         if isinstance(route, list):
@@ -240,6 +261,51 @@ def test_fetch_comments_skips_deleted_and_follows_pagination():
 
     assert [i.user.login for i in interactions] == ["bob", "carol"]
     assert all(i.type == InteractionType.ISSUE_COMMENT for i in interactions)
+
+
+def test_fetch_repo_prs_includes_reviews_from_activity_feed():
+    fetcher = BitbucketFetcher(username="u", app_password="p")
+    routes = {
+        PR_LIST_URL: _response(_pr_list_page([_pr_value(1, "2026-06-01T00:00:00.000000+00:00")])),
+        _activity_url(1): _response(
+            _activity_page([
+                _approval_value("bob", "2026-06-01T01:00:00.000000+00:00"),
+                _changes_requested_value("carol", "2026-06-01T02:00:00.000000+00:00"),
+                {"update": {"date": "2026-06-01T00:30:00.000000+00:00"}},
+            ])
+        ),
+    }
+
+    with patch.object(fetcher._session, "get", side_effect=_router(routes)):
+        prs = fetcher.fetch_repo_prs("acme/widgets")
+
+    reviews = [i for i in prs[0].interactions if i.type == InteractionType.REVIEW]
+    assert {i.user.login for i in reviews} == {"bob", "carol"}
+
+
+def test_fetch_reviews_follows_pagination_and_ignores_non_review_events():
+    fetcher = BitbucketFetcher(username="u", app_password="p")
+    next_activity_url = _activity_url(1) + "?page=2"
+    routes = {
+        _activity_url(1): _response(
+            _activity_page(
+                [
+                    _approval_value("bob", "2026-06-01T01:00:00.000000+00:00"),
+                    {"comment": {"id": 1}},
+                ],
+                next_url=next_activity_url,
+            )
+        ),
+        next_activity_url: _response(
+            _activity_page([_changes_requested_value("carol", "2026-06-01T02:00:00.000000+00:00")])
+        ),
+    }
+
+    with patch.object(fetcher._session, "get", side_effect=_router(routes)):
+        interactions = fetcher._fetch_reviews("acme", "widgets", 1)
+
+    assert [i.user.login for i in interactions] == ["bob", "carol"]
+    assert all(i.type == InteractionType.REVIEW for i in interactions)
 
 
 def test_fetch_diffstat_sums_multiple_files_and_pages():

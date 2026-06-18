@@ -1,8 +1,8 @@
 """Bitbucket Cloud API client — fetches PRs and interactions over REST.
 
 Bitbucket Cloud has no GraphQL API, so unlike GitHubFetcher this needs
-one REST call per page of PRs, plus (in later steps) extra calls per PR
-for diffstat, comments, and the activity feed.
+one REST call per page of PRs, plus extra calls per PR for diffstat,
+comments, and the activity feed (for review/approval events).
 """
 
 from __future__ import annotations
@@ -107,6 +107,7 @@ class BitbucketFetcher(VCSFetcher):
 
                 pr.additions, pr.deletions = self._fetch_diffstat(workspace, repo_slug, pr.number)
                 pr.interactions = self._fetch_comments(workspace, repo_slug, pr.number)
+                pr.interactions += self._fetch_reviews(workspace, repo_slug, pr.number)
                 all_prs.append(pr)
 
             _log(f"  Got {len(values)} PRs this page [{len(all_prs)} total]")
@@ -173,6 +174,40 @@ class BitbucketFetcher(VCSFetcher):
                     user=user,
                     type=comment_type,
                     created_at=_parse_dt(entry.get("created_on")) or datetime.now(timezone.utc),
+                ))
+
+            url = data.get("next")
+
+        return interactions
+
+    def _fetch_reviews(self, workspace: str, repo_slug: str, pr_id: int) -> list[Interaction]:
+        """Derive REVIEW interactions from the PR activity feed.
+
+        Bitbucket has no first-class review object like GitHub's GraphQL
+        `reviews`; approvals and change requests only show up as events in
+        the (paginated) activity feed.
+        """
+        url = f"{self._base_url}/repositories/{workspace}/{repo_slug}/pullrequests/{pr_id}/activity"
+        interactions: list[Interaction] = []
+
+        while url:
+            resp = self._session.get(url)
+            if resp.status_code != 200:
+                _log(f"[red]HTTP {resp.status_code}[/red] fetching activity for PR #{pr_id}: {resp.text[:200]}")
+                break
+
+            data = resp.json()
+            for entry in data.get("values", []):
+                review_event = entry.get("approval") or entry.get("changes_requested")
+                if not review_event:
+                    continue
+                user = _parse_author(review_event.get("user"))
+                if not user:
+                    continue
+                interactions.append(Interaction(
+                    user=user,
+                    type=InteractionType.REVIEW,
+                    created_at=_parse_dt(review_event.get("date")) or datetime.now(timezone.utc),
                 ))
 
             url = data.get("next")
