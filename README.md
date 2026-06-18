@@ -64,9 +64,9 @@ poetry run social-graph run --repo-path /path/to/your/repo
 
 ### Requirements
 
-- A local clone of a GitHub repository (org and repo are auto-detected from the git remote)
-- That repository must exist on GitHub and be visible to your token (private org repos need access). If PR fetch returns no data, the graph has no edges and `viz` / `run` cannot open the visualization.
-- A GitHub token (`gh auth token` or `GITHUB_TOKEN` environment variable)
+- A local clone of a GitHub or Bitbucket Cloud repository (provider, org/workspace, and repo are auto-detected from the git remote)
+- That repository must exist on the provider and be visible to your credentials (private repos need access). If PR fetch returns no data, the graph has no edges and `viz` / `run` cannot open the visualization.
+- A GitHub token (`gh auth token` or `GITHUB_TOKEN` environment variable) for GitHub repos, or a Bitbucket username + app password (`BITBUCKET_USERNAME` / `BITBUCKET_APP_PASSWORD`) for Bitbucket repos
 - Python 3.11+ (only needed if building from source)
 - Optional: `ANTHROPIC_API_KEY` for LLM-generated team labels (falls back to code area names)
 
@@ -230,7 +230,7 @@ social-graph reset            Delete all cached data and start fresh
 
 ```
 --repo-path PATH       Path to local git clone (default: current directory)
---org TEXT             GitHub organization (auto-detected from git remote)
+--org TEXT             GitHub organization or Bitbucket workspace (auto-detected from git remote)
 --repo TEXT            Repository name, can specify multiple (auto-detected)
 --since-prs DATE       Fetch PRs updated since this date (e.g. '2025-01-01')
 --since-git TEXT        Git log lookback period (default: '6 months ago')
@@ -255,7 +255,7 @@ export BITBUCKET_APP_PASSWORD=xxxx
 export ANTHROPIC_API_KEY=sk-ant-xxxx          # optional, for AI team labels
 ```
 
-Bitbucket credentials can be stored today via `social-graph auth` / the env vars above; fetching PRs from Bitbucket repos is not wired up yet (see the GitHub `build`/`run` requirements above).
+`build`/`run` auto-detect whether a repo is on GitHub or Bitbucket from its git remote and use the matching credentials (`social-graph auth --github` / `--bitbucket-username` + `--bitbucket-app-password`, or the env vars above).
 
 ## Data Storage
 
@@ -284,7 +284,9 @@ src/social_graph/
   decay.py            Gaussian time decay function
   scoring.py          Interaction weights, log dampening, normalization
   fetcher/
+    base.py           VCSFetcher interface shared by GitHub/Bitbucket fetchers
     github.py         GitHub GraphQL client
+    bitbucket.py      Bitbucket Cloud REST client
     cache.py          SQLite storage layer
   graph/
     social.py         Social graph construction algorithm

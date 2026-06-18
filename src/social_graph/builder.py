@@ -24,6 +24,7 @@ def run_build(
     org: str,
     repos: list[str],
     repo_path: str,
+    provider: str = "github",
     since_prs: str | None = None,
     since_git: str = "6 months ago",
     limit: int | None = None,
@@ -40,10 +41,16 @@ def run_build(
             log("[dim]Skipping fetch — using cached PR data.[/dim]")
         else:
             # Step 1: Fetch PRs
-            log("[cyan]Step 1/6:[/cyan] Fetching PRs from GitHub...")
-            from social_graph.fetcher.github import GitHubFetcher
+            log(f"[cyan]Step 1/6:[/cyan] Fetching PRs from {provider.capitalize()}...")
 
-            fetcher = GitHubFetcher(config.github_token)
+            if provider == "bitbucket":
+                from social_graph.fetcher.bitbucket import BitbucketFetcher
+
+                fetcher = BitbucketFetcher(config.bitbucket_username, config.bitbucket_app_password)
+            else:
+                from social_graph.fetcher.github import GitHubFetcher
+
+                fetcher = GitHubFetcher(config.github_token)
             since_dt = None
             if since_prs:
                 since_dt = datetime.fromisoformat(since_prs).replace(tzinfo=timezone.utc)

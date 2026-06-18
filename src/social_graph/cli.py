@@ -267,7 +267,7 @@ def experts_path(ctx: click.Context, target_path: str, repo_path: str, top: int,
 def experts_repo(ctx: click.Context, org: str | None, repo: str | None, repo_path: str, top: int) -> None:
     """Find top contributors by merged PR count."""
     config: Config = ctx.obj["config"]
-    resolved_org, resolved_repos = _resolve_org_repo(repo_path, org, (repo,) if repo else ())
+    _provider, resolved_org, resolved_repos = _resolve_org_repo(repo_path, org, (repo,) if repo else ())
 
     from social_graph.fetcher.cache import PRCache
     from social_graph.graph.expertise import experts_for_repo
@@ -837,10 +837,14 @@ def run(ctx: click.Context, org: str | None, repo: tuple[str, ...], repo_path: s
 # Helpers
 # ---------------------------------------------------------------------------
 
-def _resolve_org_repo(repo_path: str, org: str | None, repo: tuple[str, ...]) -> tuple[str, list[str]]:
-    """Resolve org and repo names — from explicit flags or the git remote."""
+def _resolve_org_repo(repo_path: str, org: str | None, repo: tuple[str, ...]) -> tuple[str, str, list[str]]:
+    """Resolve provider, org, and repo names — from explicit flags or the git remote."""
     if org and repo:
-        return org, list(repo)
+        try:
+            provider, _, _ = resolve_vcs_remote(repo_path)
+        except ValueError:
+            provider = "github"
+        return provider, org, list(repo)
     try:
         provider, remote_org, remote_repo = resolve_vcs_remote(repo_path)
     except ValueError as e:
@@ -850,7 +854,7 @@ def _resolve_org_repo(repo_path: str, org: str | None, repo: tuple[str, ...]) ->
     resolved_org = org or remote_org
     resolved_repos = list(repo) if repo else [remote_repo]
     console.print(f"Detected {provider.capitalize()} repo: [cyan]{resolved_org}/{'/'.join(resolved_repos)}[/cyan]")
-    return resolved_org, resolved_repos
+    return provider, resolved_org, resolved_repos
 
 
 def _run_build(ctx: click.Context, org: str | None, repo: tuple[str, ...], repo_path: str, since_prs: str | None, since_git: str, limit: int | None, skip_fetch: bool = False, fresh: bool = False, min_pr_rate: float = 7.0) -> None:
@@ -862,17 +866,27 @@ def _run_build(ctx: click.Context, org: str | None, repo: tuple[str, ...], repo_
     if not config.anthropic_api_key:
         console.print("[yellow]Note:[/yellow] No Anthropic API key — team labels will use code area names instead of AI.")
         console.print("  Run [cyan]social-graph auth --anthropic KEY[/cyan] to enable AI labels.\n")
-    if not skip_fetch and not config.github_token:
-        console.print("[red]Error:[/red] No GitHub token found.")
-        console.print("Run [cyan]social-graph auth --github TOKEN[/cyan] or authenticate with [cyan]gh auth login[/cyan].")
-        raise SystemExit(1)
 
-    resolved_org, resolved_repos = _resolve_org_repo(repo_path, org, repo)
+    provider, resolved_org, resolved_repos = _resolve_org_repo(repo_path, org, repo)
+
+    if not skip_fetch:
+        if provider == "bitbucket":
+            if not (config.bitbucket_username and config.bitbucket_app_password):
+                console.print("[red]Error:[/red] No Bitbucket credentials found.")
+                console.print(
+                    "Run [cyan]social-graph auth --bitbucket-username USER --bitbucket-app-password PASS[/cyan]."
+                )
+                raise SystemExit(1)
+        elif not config.github_token:
+            console.print("[red]Error:[/red] No GitHub token found.")
+            console.print("Run [cyan]social-graph auth --github TOKEN[/cyan] or authenticate with [cyan]gh auth login[/cyan].")
+            raise SystemExit(1)
 
     from social_graph.builder import run_build
 
     run_build(
         config=config,
+        provider=provider,
         org=resolved_org,
         repos=resolved_repos,
         repo_path=repo_path,
